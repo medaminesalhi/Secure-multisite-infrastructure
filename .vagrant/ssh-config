@@ -1,29 +1,3 @@
-Host web-server
-  HostName 127.0.0.1
-  User vagrant
-  Port 2201
-  UserKnownHostsFile /dev/null
-  StrictHostKeyChecking no
-  PasswordAuthentication no
-  IdentityFile /home/salhi/Documents/projet_infra_opensense/.vagrant/machines/web-server/virtualbox/private_key
-  IdentitiesOnly yes
-  LogLevel FATAL
-  PubkeyAcceptedKeyTypes +ssh-rsa
-  HostKeyAlgorithms +ssh-rsa
-
-Host mysql-server
-  HostName 127.0.0.1
-  User vagrant
-  Port 2202
-  UserKnownHostsFile /dev/null
-  StrictHostKeyChecking no
-  PasswordAuthentication no
-  IdentityFile /home/salhi/Documents/projet_infra_opensense/.vagrant/machines/mysql-server/virtualbox/private_key
-  IdentitiesOnly yes
-  LogLevel FATAL
-  PubkeyAcceptedKeyTypes +ssh-rsa
-  HostKeyAlgorithms +ssh-rsa
-
 Host haproxy-master
   HostName 127.0.0.1
   User vagrant
@@ -45,6 +19,32 @@ Host haproxy-backup
   StrictHostKeyChecking no
   PasswordAuthentication no
   IdentityFile /home/salhi/Documents/projet_infra_opensense/.vagrant/machines/haproxy-backup/virtualbox/private_key
+  IdentitiesOnly yes
+  LogLevel FATAL
+  PubkeyAcceptedKeyTypes +ssh-rsa
+  HostKeyAlgorithms +ssh-rsa
+
+Host web-server
+  HostName 127.0.0.1
+  User vagrant
+  Port 2201
+  UserKnownHostsFile /dev/null
+  StrictHostKeyChecking no
+  PasswordAuthentication no
+  IdentityFile /home/salhi/Documents/projet_infra_opensense/.vagrant/machines/web-server/virtualbox/private_key
+  IdentitiesOnly yes
+  LogLevel FATAL
+  PubkeyAcceptedKeyTypes +ssh-rsa
+  HostKeyAlgorithms +ssh-rsa
+
+Host mysql-server
+  HostName 127.0.0.1
+  User vagrant
+  Port 2202
+  UserKnownHostsFile /dev/null
+  StrictHostKeyChecking no
+  PasswordAuthentication no
+  IdentityFile /home/salhi/Documents/projet_infra_opensense/.vagrant/machines/mysql-server/virtualbox/private_key
   IdentitiesOnly yes
   LogLevel FATAL
   PubkeyAcceptedKeyTypes +ssh-rsa

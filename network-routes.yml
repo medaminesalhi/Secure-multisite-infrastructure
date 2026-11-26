@@ -1,0 +1,30 @@
+---
+- name: Configure persistent network routing
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Create persistent routing service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/opensense-routing.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Route traffic through OPNsense
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/sbin/ip route replace default via 10.0.2.1 dev enp0s8 metric 50
+          RemainAfterExit=yes
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable persistent routing
+      ansible.builtin.systemd:
+        name: opensense-routing
+        daemon_reload: true
+        enabled: true
+        state: started
