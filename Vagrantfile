@@ -31,6 +31,20 @@ Vagrant.configure("2") do |config|
       cpu: 1,
       ram: 3072,
       role: "database"
+    },
+        {
+      name: "k3s-server",
+      ip: "10.0.2.9",
+      cpu: 2,
+      ram: 2048,
+      role: "k3s-server"
+    },
+    {
+      name: "k3s-agent",
+      ip: "10.0.2.10",
+      cpu: 2,
+      ram: 2048,
+      role: "k3s-agent"
     }
   ]
 
