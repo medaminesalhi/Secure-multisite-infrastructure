@@ -1,0 +1,50 @@
+---
+- name: Build image on Ubuntu controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    site_a_image: student-manager:site-a-v1
+  tasks:
+    - name: Build application image
+      ansible.builtin.command:
+        argv: [docker, build, '-f', '{{ playbook_dir }}/../../apps/student-manager/Dockerfile.site-a', '-t', '{{ site_a_image }}', '{{ playbook_dir }}/../../apps/student-manager']
+    - name: Create private temporary directory
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: student-image
+      register: image_dir
+    - name: Export image archive
+      ansible.builtin.command:
+        argv: [docker, save, '-o', '{{ image_dir.path }}/image.tar', '{{ site_a_image }}']
+- name: Import image on both nodes through SSH
+  hosts: k3s
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Copy and import image
+      block:
+        - ansible.builtin.tempfile:
+            state: file
+            suffix: .tar
+          register: remote_image
+        - ansible.builtin.copy:
+            src: '{{ hostvars.localhost.image_dir.path }}/image.tar'
+            dest: '{{ remote_image.path }}'
+            mode: '0600'
+        - ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, ctr, images, import, '{{ remote_image.path }}']
+      always:
+        - ansible.builtin.file:
+            path: '{{ remote_image.path }}'
+            state: absent
+          when: remote_image.path is defined
+- name: Remove local archive
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.file:
+        path: '{{ image_dir.path }}'
+        state: absent
+      when: image_dir.path is defined

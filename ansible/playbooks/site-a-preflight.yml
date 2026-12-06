@@ -1,0 +1,29 @@
+---
+- name: Inspect network and cluster prerequisites (no changes)
+  hosts: databases:k3s:loadbalancers
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Network and APT diagnostics
+      ansible.builtin.shell: |
+        ip -br -4 address
+        ip route
+        echo '--- DNS ---'
+        getent ahostsv4 archive.ubuntu.com | head -3
+        getent ahostsv4 security.ubuntu.com | head -3
+        echo '--- APT sources ---'
+        grep -RhE '^(deb |URIs:)' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || true
+        echo '--- Installed packages ---'
+        dpkg-query -W mysql-server python3-pymysql haproxy keepalived 2>/dev/null || true
+      register: diag
+      changed_when: false
+    - ansible.builtin.debug:
+        var: diag.stdout_lines
+    - name: Check actual Kubernetes nodes
+      ansible.builtin.command: /usr/local/bin/k3s kubectl get nodes -o wide
+      when: inventory_hostname in groups['k3s_servers']
+      register: nodes
+      changed_when: false
+    - ansible.builtin.debug:
+        var: nodes.stdout_lines
+      when: inventory_hostname in groups['k3s_servers']

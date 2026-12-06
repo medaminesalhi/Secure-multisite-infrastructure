@@ -1,0 +1,39 @@
+global
+    log /dev/log local0
+    user haproxy
+    group haproxy
+    daemon
+defaults
+    log global
+    mode http
+    option httplog
+    timeout connect 5s
+    timeout client 30s
+    timeout server 30s
+frontend http_frontend
+    bind *:80
+{% if site_a_tls | bool %}
+    http-request redirect scheme https code 301 unless { path_beg /health/ }
+{% endif %}
+    http-request set-header X-Forwarded-Proto http
+    default_backend k3s_ingress
+{% if site_a_tls | bool %}
+frontend https_frontend
+    bind *:443 ssl crt /etc/haproxy/student-site-a.pem ssl-min-ver TLSv1.2
+    http-request set-header X-Forwarded-Proto https
+    default_backend k3s_ingress
+{% endif %}
+backend k3s_ingress
+    balance roundrobin
+    option forwardfor
+    option httpchk GET /health/ready
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2
+{% for node in groups['k3s'] %}
+    server {{ node }} {{ hostvars[node].private_ip }}:80 check
+{% endfor %}
+frontend stats_frontend
+    bind 127.0.0.1:8404
+    stats enable
+    stats uri /stats
+    stats refresh 5s

@@ -1,0 +1,60 @@
+---
+- name: Install daily MySQL backup timer
+  hosts: databases
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create private backup directory
+      ansible.builtin.file:
+        path: /var/backups/site-a/mysql
+        state: directory
+        mode: '0700'
+    - name: Install backup script (root socket authentication)
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/site-a-mysql-backup
+        mode: '0700'
+        content: |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          dir=/var/backups/site-a/mysql
+          stamp=$(date -u +%Y%m%dT%H%M%SZ)
+          temp=$(mktemp "$dir/.dump.XXXXXX")
+          trap 'rm -f "$temp"' EXIT
+          mysqldump --no-defaults --user=root --socket=/var/run/mysqld/mysqld.sock --single-transaction --quick --no-tablespaces --set-gtid-purged=OFF --databases {{ mysql_database_name | quote }} | gzip > "$temp"
+          gzip -t "$temp"
+          mv "$temp" "$dir/$stamp.sql.gz"
+          cp "$dir/$stamp.sql.gz" "$dir/.latest.tmp"
+          mv "$dir/.latest.tmp" "$dir/latest.sql.gz"
+          find "$dir" -maxdepth 1 -type f -name '20*.sql.gz' -mtime +7 -delete
+    - name: Create service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/site-a-mysql-backup.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Site A MySQL logical backup
+          After=mysql.service
+          Requires=mysql.service
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/site-a-mysql-backup
+    - name: Create daily timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/site-a-mysql-backup.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Daily Site A MySQL backup
+          [Timer]
+          OnCalendar=daily
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+    - ansible.builtin.systemd:
+        name: site-a-mysql-backup.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+    - name: Take initial backup
+      ansible.builtin.command: systemctl start site-a-mysql-backup.service

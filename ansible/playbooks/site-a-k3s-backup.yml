@@ -1,0 +1,55 @@
+---
+- name: Take consistent SQLite K3s backup during approved maintenance
+  hosts: k3s_servers
+  become: true
+  gather_facts: false
+  vars:
+    site_a_backup_dir: "{{ lookup('env', 'HOME') }}/.local/share/site-a-backups"
+  tasks:
+    - ansible.builtin.assert:
+        that: site_a_allow_downtime | default(false) | bool
+        fail_msg: 'Explicitly approve downtime with -e site_a_allow_downtime=true'
+    - ansible.builtin.stat:
+        path: /var/lib/rancher/k3s/server/db/state.db
+      register: sqlite_db
+    - ansible.builtin.assert:
+        that: sqlite_db.stat.exists
+        fail_msg: 'This playbook is only for the embedded SQLite datastore.'
+    - ansible.builtin.file:
+        path: '{{ site_a_backup_dir }}'
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
+      become: false
+    - ansible.builtin.tempfile:
+        state: file
+        suffix: .tar.gz
+      register: k3s_archive
+    - name: Stop server briefly and archive database and token
+      block:
+        - ansible.builtin.service:
+            name: k3s
+            state: stopped
+        - ansible.builtin.command:
+            argv: [tar, '-czf', '{{ k3s_archive.path }}', '-C', /, var/lib/rancher/k3s/server/db, var/lib/rancher/k3s/server/token, etc/rancher/k3s/config.yaml]
+      always:
+        - ansible.builtin.service:
+            name: k3s
+            state: started
+    - name: Fetch and clean temporary archive
+      block:
+        - ansible.builtin.fetch:
+            src: '{{ k3s_archive.path }}'
+            dest: "{{ site_a_backup_dir }}/k3s-{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}.tar.gz"
+            flat: true
+          register: saved
+          no_log: true
+        - ansible.builtin.file:
+            path: '{{ saved.dest }}'
+            mode: '0600'
+          delegate_to: localhost
+          become: false
+      always:
+        - ansible.builtin.file:
+            path: '{{ k3s_archive.path }}'
+            state: absent

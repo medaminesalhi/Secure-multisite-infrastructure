@@ -1,0 +1,87 @@
+---
+- name: Prepare MySQL for Kubernetes
+  hosts: databases
+  become: true
+  gather_facts: true
+  any_errors_fatal: true
+
+  roles:
+    - mysql
+
+  tasks:
+
+    - name: Authorize K3s nodes
+      ansible.mysql.mysql_user:
+        name: "{{ mysql_app_username }}"
+        host: "{{ hostvars[item].private_ip }}"
+        plugin: caching_sha2_password
+        plugin_auth_string: "{{ vault_mysql_app_password }}"
+        priv: "{{ mysql_database_name }}.*:SELECT,INSERT,UPDATE,DELETE"
+        update_password: on_create
+        state: present
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        config_file: ""
+      loop: "{{ groups['k3s'] }}"
+      no_log: true
+
+    - name: Initialize students table
+      ansible.mysql.mysql_query:
+        login_db: "{{ mysql_database_name }}"
+        login_unix_socket: /var/run/mysqld/mysqld.sock
+        config_file: ""
+        query: >-
+          {{ lookup('ansible.builtin.file',
+          playbook_dir + '/../../apps/student-manager/sql/001_create_students.sql') }}
+
+
+- name: Deploy Student Manager on K3s
+  hosts: k3s_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+
+    - name: Copy Kubernetes manifests
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../kubernetes/student-manager/"
+        dest: /opt/kubernetes/student-manager/
+        owner: root
+        group: root
+        mode: "0644"
+        directory_mode: "0755"
+
+    - name: Create namespace
+      ansible.builtin.command:
+        cmd: >
+          /usr/local/bin/k3s kubectl apply
+          -f /opt/kubernetes/student-manager/namespace.yml
+
+    - name: Create database secret from Ansible Vault
+      ansible.builtin.command:
+        cmd: >
+          /usr/local/bin/k3s kubectl apply
+          --server-side -f -
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: student-db-secret
+            namespace: student-manager
+          type: Opaque
+          data:
+            DB_PASSWORD: {{ hostvars[groups['databases'][0]]['vault_mysql_app_password'] | b64encode | to_json }}
+      no_log: true
+
+    - name: Apply Kubernetes resources
+      ansible.builtin.command:
+        cmd: >
+          /usr/local/bin/k3s kubectl apply
+          -f /opt/kubernetes/student-manager/
+
+    - name: Wait for application deployment
+      ansible.builtin.command:
+        cmd: >
+          /usr/local/bin/k3s kubectl
+          -n student-manager rollout status
+          deployment/student-manager --timeout=180s
+      changed_when: false

@@ -1,0 +1,30 @@
+---
+- name: Fetch a MySQL backup outside the database VM
+  hosts: databases
+  become: true
+  gather_facts: false
+  vars:
+    site_a_backup_dir: "{{ lookup('env', 'HOME') }}/.local/share/site-a-backups"
+  tasks:
+    - name: Create controller backup directory
+      ansible.builtin.file:
+        path: '{{ site_a_backup_dir }}'
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
+      become: false
+    - name: Generate fresh backup
+      ansible.builtin.command: systemctl start site-a-mysql-backup.service
+    - name: Copy backup to controller
+      ansible.builtin.fetch:
+        src: /var/backups/site-a/mysql/latest.sql.gz
+        dest: "{{ site_a_backup_dir }}/mysql-{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}.sql.gz"
+        flat: true
+      register: fetched
+      no_log: true
+    - name: Protect fetched backup
+      ansible.builtin.file:
+        path: '{{ fetched.dest }}'
+        mode: '0600'
+      delegate_to: localhost
+      become: false

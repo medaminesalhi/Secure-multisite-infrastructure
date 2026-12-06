@@ -1,0 +1,29 @@
+---
+- name: Deploy lab monitoring using Helm already installed on K3s server
+  hosts: k3s_servers
+  become: true
+  gather_facts: false
+  environment:
+    KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+  tasks:
+    - name: Check Helm installation
+      ansible.builtin.command: helm version --short
+      changed_when: false
+    - name: Add Prometheus community repository
+      ansible.builtin.command: helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
+    - name: Refresh chart index
+      ansible.builtin.command: helm repo update prometheus-community
+    - name: Copy resource-conscious configuration
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../helm/site-a/monitoring-values.yml'
+        dest: /opt/site-a-monitoring-values.yml
+        mode: '0644'
+    - name: Install monitoring
+      ansible.builtin.command:
+        argv: "{{ ['helm', 'upgrade', '--install', 'monitoring', 'prometheus-community/kube-prometheus-stack', '--namespace', 'monitoring', '--create-namespace', '-f', '/opt/site-a-monitoring-values.yml', '--wait', '--timeout', '10m'] + (['--version', site_a_monitoring_chart_version] if site_a_monitoring_chart_version is defined else []) }}"
+    - name: Check monitoring pods
+      ansible.builtin.command: /usr/local/bin/k3s kubectl -n monitoring get pods -o wide
+      register: monitor_pods
+      changed_when: false
+    - ansible.builtin.debug:
+        var: monitor_pods.stdout_lines

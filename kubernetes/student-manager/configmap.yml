@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: student-config
+  namespace: student-manager
+data:
+  DB_HOST: "10.0.2.8"
+  DB_PORT: "3306"
+  DB_NAME: "infrastructure_db"
+  DB_USER: "infrastructure_app"

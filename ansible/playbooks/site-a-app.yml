@@ -1,0 +1,59 @@
+---
+- name: Deploy student application
+  hosts: k3s_servers
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    site_a_db_host: '{{ groups["databases"][0] }}'
+  tasks:
+    - name: Apply namespace
+      ansible.builtin.command: /usr/local/bin/k3s kubectl apply -f -
+      args:
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../kubernetes/site-a/namespace.yml') }}"
+    - name: Apply configuration based on existing inventory
+      ansible.builtin.command: /usr/local/bin/k3s kubectl apply -f -
+      args:
+        stdin: |
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: student-config
+            namespace: student-manager
+          data:
+            DB_HOST: {{ hostvars[site_a_db_host].private_ip | string | to_json }}
+            DB_PORT: {{ hostvars[site_a_db_host].mysql_port | string | to_json }}
+            DB_NAME: {{ hostvars[site_a_db_host].mysql_database_name | string | to_json }}
+            DB_USER: {{ hostvars[site_a_db_host].mysql_app_username | string | to_json }}
+    - name: Apply password without writing plaintext to disk
+      ansible.builtin.command: /usr/local/bin/k3s kubectl apply --server-side -f -
+      args:
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: student-db-secret
+            namespace: student-manager
+          type: Opaque
+          data:
+            DB_PASSWORD: {{ hostvars[site_a_db_host].vault_mysql_app_password | b64encode | to_json }}
+      no_log: true
+    - name: Apply deployment service and ingress
+      ansible.builtin.command: /usr/local/bin/k3s kubectl apply -f -
+      args:
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../kubernetes/site-a/workload.yml') }}"
+    - name: Roll out rebuilt local image and refresh environment
+      ansible.builtin.command: /usr/local/bin/k3s kubectl -n student-manager rollout restart deployment/student-manager
+    - name: Wait for ready replicas
+      ansible.builtin.command: /usr/local/bin/k3s kubectl -n student-manager rollout status deployment/student-manager --timeout=240s
+      changed_when: false
+    - name: Check ingress on each node
+      ansible.builtin.uri:
+        url: 'http://{{ hostvars[item].private_ip }}/health/ready'
+        status_code: 200
+        use_proxy: false
+      loop: '{{ groups["k3s"] }}'
+      register: ingress_check
+      retries: 5
+      delay: 3
+      until: ingress_check.status | default(0) == 200

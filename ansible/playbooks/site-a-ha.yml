@@ -1,0 +1,114 @@
+---
+- name: Verify the K3s backends before touching HAProxy
+  hosts: loadbalancers
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - ansible.builtin.uri:
+        url: 'http://{{ hostvars[item].private_ip }}/health/ready'
+        status_code: 200
+        use_proxy: false
+      loop: '{{ groups["k3s"] }}'
+- name: Configure load balancers one at a time
+  hosts: loadbalancers
+  serial: 1
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    site_a_packages: [haproxy, keepalived]
+    site_a_tls: false
+    site_a_domain: student.lab.test
+    # Existing keepalived role is reused; its apt refresh is avoided via task subset below.
+  roles:
+    - site_a_packages
+  tasks:
+    - name: Install TLS certificate only in HTTPS stage
+      ansible.builtin.copy:
+        src: '{{ site_a_tls_pem | default("/nonexistent") }}'
+        dest: /etc/haproxy/student-site-a.pem
+        owner: root
+        group: root
+        mode: '0600'
+      when: site_a_tls | bool
+      no_log: true
+      notify: Reload HAProxy
+    - name: Configure HAProxy against K3s ingress
+      ansible.builtin.template:
+        src: '{{ playbook_dir }}/templates/site-a-haproxy.cfg.j2'
+        dest: /etc/haproxy/haproxy.cfg
+        mode: '0644'
+        backup: true
+        validate: /usr/sbin/haproxy -c -f %s
+      notify: Reload HAProxy
+    - ansible.builtin.service:
+        name: haproxy
+        enabled: true
+        state: started
+    - ansible.builtin.meta: flush_handlers
+    - name: Load existing Keepalived defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../roles/keepalived/defaults/main.yml'
+        name: ka_defaults
+    - name: Verify existing LAN address
+      ansible.builtin.command: 'ip -o -4 addr show dev {{ keepalived_interface }}'
+      register: lan_check
+      changed_when: false
+    - ansible.builtin.assert:
+        that:
+          - keepalived_source_ip in lan_check.stdout
+          - keepalived_source_ip != keepalived_peer_ip
+    - name: Apply existing Keepalived script and config
+      vars:
+        keepalived_check_script_path: '{{ ka_defaults.keepalived_check_script_path }}'
+        keepalived_monitored_service: haproxy
+        keepalived_instance_name: '{{ ka_defaults.keepalived_instance_name }}'
+      block:
+        - ansible.builtin.template:
+            src: '{{ playbook_dir }}/../roles/keepalived/templates/check-haproxy.sh.j2'
+            dest: '{{ keepalived_check_script_path }}'
+            owner: root
+            group: root
+            mode: '0755'
+          notify: Restart Keepalived
+        - ansible.builtin.template:
+            src: '{{ playbook_dir }}/../roles/keepalived/templates/keepalived.conf.j2'
+            dest: /etc/keepalived/keepalived.conf
+            mode: '0644'
+            backup: true
+            validate: /usr/sbin/keepalived -t -f %s
+          notify: Restart Keepalived
+    - ansible.builtin.service:
+        name: keepalived
+        state: started
+        enabled: true
+    - ansible.builtin.meta: flush_handlers
+    - ansible.builtin.uri:
+        url: http://127.0.0.1/health/ready
+        status_code: 200
+        use_proxy: false
+      register: local_health
+      retries: 10
+      delay: 3
+      until: local_health.status | default(0) == 200
+  handlers:
+    - name: Reload HAProxy
+      ansible.builtin.service:
+        name: haproxy
+        state: reloaded
+    - name: Restart Keepalived
+      ansible.builtin.service:
+        name: keepalived
+        state: restarted
+- name: Check VIP from the K3s network
+  hosts: k3s_servers
+  gather_facts: false
+  tasks:
+    - ansible.builtin.uri:
+        url: http://10.0.2.100/health/ready
+        status_code: 200
+        use_proxy: false
+      register: vip_health
+      retries: 10
+      delay: 3
+      until: vip_health.status | default(0) == 200

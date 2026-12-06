@@ -1,0 +1,74 @@
+---
+- name: Prepare existing MySQL for K3s
+  hosts: databases
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    site_a_packages: [mysql-server, python3-pymysql]
+    site_a_mysql_socket: /var/run/mysqld/mysqld.sock
+  pre_tasks:
+    - name: Check Vault and topology
+      ansible.builtin.assert:
+        that:
+          - vault_mysql_app_password is defined
+          - vault_mysql_app_password | length > 0
+          - groups['k3s'] | length == 2
+      no_log: true
+  roles:
+    - site_a_packages
+  tasks:
+    - name: Start MySQL
+      ansible.builtin.service:
+        name: mysql
+        state: started
+        enabled: true
+    - name: Configure LAN listener (preserve other config)
+      ansible.builtin.copy:
+        dest: /etc/mysql/mysql.conf.d/zz-ansible.cnf
+        mode: '0644'
+        backup: true
+        content: |
+          [mysqld]
+          bind-address = {{ mysql_bind_address }}
+          port = {{ mysql_port }}
+      notify: Restart MySQL
+    - ansible.builtin.meta: flush_handlers
+    - ansible.builtin.wait_for:
+        host: '{{ private_ip }}'
+        port: '{{ mysql_port }}'
+        timeout: 60
+    - name: Create database without destroying existing data
+      ansible.mysql.mysql_db:
+        name: '{{ mysql_database_name }}'
+        encoding: utf8mb4
+        collation: utf8mb4_unicode_ci
+        state: present
+        login_unix_socket: '{{ site_a_mysql_socket }}'
+        config_file: ''
+    - name: Create K3s-specific accounts (old web account untouched)
+      ansible.mysql.mysql_user:
+        name: '{{ mysql_app_username }}'
+        host: '{{ hostvars[item].private_ip }}'
+        plugin: caching_sha2_password
+        plugin_auth_string: '{{ vault_mysql_app_password }}'
+        salt: "{{ (('student-manager:' ~ hostvars[item].private_ip) | hash('sha256'))[:20] }}"
+        update_password: always
+        priv: '{{ mysql_database_name }}.*:SELECT,INSERT,UPDATE,DELETE'
+        state: present
+        login_unix_socket: '{{ site_a_mysql_socket }}'
+        config_file: ''
+      loop: '{{ groups["k3s"] }}'
+      no_log: true
+    - name: Initialize existing SQL schema
+      ansible.mysql.mysql_query:
+        login_db: '{{ mysql_database_name }}'
+        login_unix_socket: '{{ site_a_mysql_socket }}'
+        config_file: ''
+        query: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../apps/student-manager/sql/001_create_students.sql') }}"
+      changed_when: false
+  handlers:
+    - name: Restart MySQL
+      ansible.builtin.service:
+        name: mysql
+        state: restarted
