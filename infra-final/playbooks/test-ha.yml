@@ -1,0 +1,68 @@
+- name: Test volontaire de transfert de la VIP A (service Keepalived uniquement)
+  hosts: haproxy-master
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - site_id == 'A'
+          - confirm_ha_test | default(false) | bool
+          - "'haproxy-backup' in groups['lb']"
+          - "'k3s-server' in groups['k3s_control']"
+    - ansible.builtin.command: ip -br -4 addr
+      register: master_ip
+      changed_when: false
+    - ansible.builtin.command: ip -br -4 addr
+      delegate_to: haproxy-backup
+      register: backup_ip
+      changed_when: false
+    - ansible.builtin.assert:
+        that:
+          - "'10.0.2.100/' in master_ip.stdout"
+          - "'10.0.2.100/' not in backup_ip.stdout"
+    - ansible.builtin.command: systemctl is-active haproxy keepalived
+      delegate_to: haproxy-backup
+      register: backup_services
+      changed_when: false
+    - ansible.builtin.assert:
+        that: backup_services.stdout_lines == ['active','active']
+    - ansible.builtin.uri:
+        url: https://10.0.2.100/health/ready
+        validate_certs: false
+        use_proxy: false
+        timeout: 5
+      delegate_to: k3s-server
+    - name: Arrêter temporairement Keepalived et vérifier la reprise
+      block:
+        - ansible.builtin.systemd:
+            name: keepalived
+            state: stopped
+        - ansible.builtin.command: ip -br -4 addr
+          delegate_to: haproxy-backup
+          register: vip
+          changed_when: false
+          until: "'10.0.2.100/' in vip.stdout"
+          retries: 15
+          delay: 2
+        - ansible.builtin.uri:
+            url: https://10.0.2.100/health/ready
+            validate_certs: false
+            use_proxy: false
+            timeout: 5
+            status_code: 200
+          delegate_to: k3s-server
+      always:
+        - ansible.builtin.systemd:
+            name: keepalived
+            state: started
+    - ansible.builtin.uri:
+        url: https://10.0.2.100/health/ready
+        validate_certs: false
+        use_proxy: false
+        timeout: 5
+        status_code: 200
+      delegate_to: k3s-server
+      register: recovery
+      until: recovery.status | default(0) == 200
+      retries: 10
+      delay: 2

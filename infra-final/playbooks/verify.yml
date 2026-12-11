@@ -1,0 +1,41 @@
+- name: Vérifier les backends locaux et le service (sans arrêter de VM)
+  hosts: k3s_control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.command: k3s kubectl -n student-manager rollout status deployment/student-manager --timeout=60s
+      changed_when: false
+    - ansible.builtin.wait_for:
+        host: "{{ local_db_ip }}"
+        port: 3306
+        timeout: 5
+    - ansible.builtin.uri:
+        url: "{{ 'https://10.0.2.100/health/ready' if site_id == 'A' else 'http://10.15.15.100/' }}"
+        validate_certs: false
+        timeout: 8
+        use_proxy: false
+        status_code: 200
+- name: Vérifier Keepalived et HAProxy
+  hosts: lb
+  gather_facts: false
+  tasks:
+    - ansible.builtin.command: systemctl is-active haproxy keepalived
+      changed_when: false
+    - ansible.builtin.command: ip -br -4 addr
+      register: ip
+      changed_when: false
+    - ansible.builtin.debug:
+        var: ip.stdout_lines
+- name: Vérifier accès depuis Ubuntu A
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.uri:
+        url: "{{ item }}"
+        validate_certs: false
+        use_proxy: false
+        timeout: 8
+        status_code: 200
+      loop: ['https://10.0.2.100/health/ready','http://10.15.15.100/']
+      when: hostvars[groups['db'][0]].site_id == 'A'

@@ -1,0 +1,24 @@
+- name: Diagnostic sans modification
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Réseau et services
+      ansible.builtin.shell: |
+        ip -br -4 addr; ip route
+        for s in mysql k3s k3s-agent haproxy keepalived; do
+          printf '%s: ' "$s"; systemctl is-active "$s" || true
+        done
+      register: info
+      changed_when: false
+    - ansible.builtin.debug:
+        var: info.stdout_lines
+- name: Etat Kubernetes
+  hosts: k3s_control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.command: k3s kubectl get nodes,pods,svc,ingress -A -o wide
+      register: k
+      changed_when: false
+    - ansible.builtin.debug:
+        var: k.stdout_lines

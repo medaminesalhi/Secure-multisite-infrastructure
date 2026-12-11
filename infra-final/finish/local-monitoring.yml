@@ -1,0 +1,74 @@
+- name: Exporter local HAProxy et Keepalived (lecture seule)
+  hosts: lb
+  become: true
+  gather_facts: false
+  vars:
+    listen_ip: "{{ {'haproxy-master':'10.0.2.5','haproxy-backup':'10.0.2.6'}[inventory_hostname] }}"
+  tasks:
+    - ansible.builtin.copy:
+        src: lb-metrics.py
+        dest: /usr/local/bin/infra-lb-metrics.py
+        owner: root
+        group: root
+        mode: '0755'
+      register: script
+    - ansible.builtin.copy:
+        dest: /etc/systemd/system/infra-lb-metrics.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Read-only metrics for site A load balancer
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          DynamicUser=yes
+          ExecStart=/usr/bin/python3 /usr/local/bin/infra-lb-metrics.py {{ listen_ip }}
+          Restart=on-failure
+          RestartSec=3
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          PrivateTmp=yes
+          [Install]
+          WantedBy=multi-user.target
+      register: unit
+    - ansible.builtin.systemd:
+        name: infra-lb-metrics.service
+        enabled: true
+        daemon_reload: true
+        state: "{{ 'restarted' if script.changed or unit.changed else 'started' }}"
+    - ansible.builtin.uri:
+        url: "http://{{ listen_ip }}:9815/metrics"
+        timeout: 25
+        use_proxy: false
+        return_content: true
+      register: metrics
+      retries: 3
+      delay: 3
+      until: metrics.status | default(0) == 200 and 'infra_service_active' in metrics.content | default('')
+- name: Installer ressources Prometheus et dashboard (sans réinstaller Helm)
+  hosts: k3s_control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.command: k3s kubectl -n monitoring get prometheus -o json
+      register: prom
+      changed_when: false
+    - ansible.builtin.assert:
+        that:
+          - (prom.stdout | from_json)['items'] | length == 1
+        fail_msg: 'Un Prometheus unique attendu dans monitoring.'
+    - ansible.builtin.copy:
+        src: monitoring-resources.yml
+        dest: /opt/infra-final/site-a-monitoring-extra.yml
+        mode: '0600'
+    - ansible.builtin.command: k3s kubectl apply -f /opt/infra-final/site-a-monitoring-extra.yml
+      register: applied
+      changed_when: "'created' in applied.stdout or 'configured' in applied.stdout"
+    - ansible.builtin.debug:
+        var: applied.stdout_lines
+    - ansible.builtin.command: k3s kubectl -n monitoring get servicemonitor,prometheusrule,configmap -l infra-final=site-a
+      changed_when: false
+      register: objects
+    - ansible.builtin.debug:
+        var: objects.stdout_lines

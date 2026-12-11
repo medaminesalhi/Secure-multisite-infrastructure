@@ -1,0 +1,77 @@
+- name: Promotion contrôlée après gel vérifié du pair
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: stop-failover.yml
+    - ansible.builtin.import_tasks: db-init.yml
+    - ansible.builtin.assert:
+        that:
+          - confirm_promote | default('') == site_id
+          - peer_state_file is defined
+          - db_info.stdout.split('\t')[4:6] == ['1','1']
+        fail_msg: 'Promotion refusée : fournir le JSON du pair gelé et confirmer le site.'
+    - ansible.builtin.set_fact:
+        peer: "{{ lookup('ansible.builtin.file', peer_state_file) | from_json }}"
+    - ansible.builtin.assert:
+        that:
+          - peer.server_id | int == (2 if site_id == 'A' else 1)
+          - peer.uuid != db_info.stdout.split('\t')[1]
+          - peer.read_only | int == 1
+          - peer.super_read_only | int == 1
+          - peer.gtid is match('^[0-9a-fA-F:,-]*$')
+    - name: Vérifier réellement que le pair est encore gelé (compte de réplication)
+      ansible.builtin.command:
+        argv: [mysql, -h, "{{ peer_db_ip }}", -ureplicator, '--ssl-mode=REQUIRED', '--connect-timeout=5', -NBe, "SELECT @@server_id,@@server_uuid,@@read_only,@@super_read_only,REPLACE(@@gtid_executed,CHAR(10),'')"]
+      environment: {MYSQL_PWD: "{{ replication_password }}"}
+      register: live_peer
+      changed_when: false
+      no_log: true
+    - ansible.builtin.assert:
+        that:
+          - live_peer.stdout.split('\t')[0] | int == peer.server_id | int
+          - live_peer.stdout.split('\t')[1] == peer.uuid
+          - live_peer.stdout.split('\t')[2:4] == ['1','1']
+          - live_peer.stdout.split('\t')[4] == peer.gtid
+        fail_msg: 'Le pair a changé depuis son gel. Ne pas promouvoir.'
+    - name: Attendre toutes les transactions du pair
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -NBe, "SELECT WAIT_FOR_EXECUTED_GTID_SET('{{ peer.gtid }}',60)"]
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: waited
+      changed_when: false
+      no_log: true
+    - ansible.builtin.assert:
+        that: waited.stdout == '0'
+    - name: Vérifier GTID supplémentaires et canal unique
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -NBe, "SELECT GTID_SUBTRACT(@@gtid_executed,'{{ peer.gtid }}'),(SELECT COUNT(*) FROM performance_schema.replication_connection_configuration),(SELECT COUNT(*) FROM performance_schema.replication_connection_configuration WHERE CHANNEL_NAME='')"]
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: channels
+      changed_when: false
+      no_log: true
+    - ansible.builtin.assert:
+        that: channels.stdout.split('\t') in [['','0','0'],['','1','1']]
+    - name: Stopper le canal avant comparaison finale
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -e, 'STOP REPLICA;']
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      when: channels.stdout.split('\t')[1] == '1'
+      no_log: true
+    - name: Comparer données métier
+      ansible.builtin.shell: |
+        set -o pipefail
+        mysql -uroot -NB infrastructure_db -e 'SELECT id,full_name,created_at FROM students ORDER BY id' | sha256sum | cut -d' ' -f1
+      args: {executable: /bin/bash}
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: local_digest
+      changed_when: false
+      no_log: true
+    - ansible.builtin.assert:
+        that: local_digest.stdout == peer.students_sha256
+        fail_msg: 'Empreintes différentes. Promotion refusée.'
+    - name: Autoriser les écritures sur ce seul site (le pair doit rester gelé)
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -e, 'SET PERSIST_ONLY skip_replica_start=ON; SET PERSIST super_read_only=OFF; SET PERSIST read_only=OFF;']
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      no_log: true

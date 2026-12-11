@@ -1,0 +1,6 @@
+# Safe non-destructive completion path. No promotion or automatic topology change.
+- import_playbook: check.yml
+- import_playbook: state.yml
+- import_playbook: backup.yml
+- import_playbook: k3s-backup.yml
+- import_playbook: verify.yml

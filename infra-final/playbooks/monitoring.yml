@@ -1,0 +1,64 @@
+- name: Préparer le monitoring depuis une archive Helm locale
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.assert:
+        that: chart_file is defined
+        fail_msg: 'Télécharger le chart sur Ubuntu via tools/prepare-monitoring.sh puis fournir -e chart_file=/chemin/absolu.tgz'
+    - ansible.builtin.stat:
+        path: "{{ chart_file }}"
+      register: chart
+    - ansible.builtin.assert:
+        that: chart.stat.exists and chart.stat.isreg
+    - ansible.builtin.command:
+        argv: [sha256sum, -c, "{{ chart_file | basename }}.sha256"]
+      args:
+        chdir: "{{ chart_file | dirname }}"
+      changed_when: false
+- name: Import optionnel des images sur chaque nœud (aucun changement DNS)
+  hosts: k3s_nodes
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Charger les images préparées sur Ubuntu
+      when: image_archive is defined
+      block:
+        - ansible.builtin.copy:
+            src: "{{ image_archive }}"
+            dest: /var/tmp/infra-final-monitoring-images.tar
+            mode: '0600'
+        - ansible.builtin.command: k3s ctr images import /var/tmp/infra-final-monitoring-images.tar
+      always:
+        - ansible.builtin.file:
+            path: /var/tmp/infra-final-monitoring-images.tar
+            state: absent
+- name: Installer le chart Helm sans téléchargement sur le serveur K3s
+  hosts: k3s_control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.command: helm version --short
+      changed_when: false
+    - ansible.builtin.command: k3s kubectl get nodes
+      changed_when: false
+    - ansible.builtin.file:
+        path: /opt/infra-final
+        state: directory
+        mode: '0700'
+    - ansible.builtin.copy:
+        src: "{{ chart_file }}"
+        dest: /opt/infra-final/monitoring.tgz
+        mode: '0600'
+    - ansible.builtin.copy:
+        src: ../templates/monitoring-values.yml
+        dest: /opt/infra-final/monitoring-values.yml
+        mode: '0600'
+    - name: Installer ou mettre à jour le release monitoring (profil lab)
+      ansible.builtin.command:
+        argv: [helm, upgrade, --install, monitoring, /opt/infra-final/monitoring.tgz, --kubeconfig, /etc/rancher/k3s/k3s.yaml, --namespace, monitoring, --create-namespace, -f, /opt/infra-final/monitoring-values.yml, --wait, --timeout, 10m]
+    - ansible.builtin.command: k3s kubectl -n monitoring get pods,svc
+      register: mon
+      changed_when: false
+    - ansible.builtin.debug:
+        var: mon.stdout_lines

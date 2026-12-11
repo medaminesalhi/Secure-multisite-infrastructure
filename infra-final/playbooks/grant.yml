@@ -1,0 +1,23 @@
+- name: Préparer un compte de réplication local sur la source autoritaire
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: db-init.yml
+    - ansible.builtin.assert:
+        that:
+          - confirm_authority | default('') == site_id
+          - db_info.stdout.split('\t')[4:6] == ['0','0']
+          - replication_password is match('^[A-Za-z0-9_.!@%+=:-]+$')
+          - replication_password != 'REMPLACER'
+        fail_msg: 'Source non autorisée ou secret incompatible. Utiliser -e confirm_authority=A ou B.'
+      no_log: true
+    - name: Créer/mettre à jour le compte sur cette source seulement (pas de GTID ajouté)
+      ansible.builtin.command:
+        argv:
+          - mysql
+          - -uroot
+          - -e
+          - "SET SESSION sql_log_bin=0; CREATE USER IF NOT EXISTS 'replicator'@'{{ peer_db_ip }}' IDENTIFIED BY '{{ replication_password }}' REQUIRE SSL; ALTER USER 'replicator'@'{{ peer_db_ip }}' IDENTIFIED BY '{{ replication_password }}' REQUIRE SSL; GRANT REPLICATION SLAVE ON *.* TO 'replicator'@'{{ peer_db_ip }}';"
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      no_log: true

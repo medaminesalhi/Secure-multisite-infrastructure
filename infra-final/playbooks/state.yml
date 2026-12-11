@@ -1,0 +1,40 @@
+- name: Exporter l'état local MySQL (à transmettre à l'autre site)
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: db-init.yml
+    - name: Etat GTID et rôle
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -NBe, "SELECT JSON_OBJECT('server_id',@@server_id,'uuid',@@server_uuid,'gtid',REPLACE(@@gtid_executed,CHAR(10),''),'purged',REPLACE(@@gtid_purged,CHAR(10),''),'read_only',@@read_only,'super_read_only',@@super_read_only)"]
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: state
+      changed_when: false
+      no_log: true
+    - name: Empreinte déterministe des étudiants (requête seule)
+      ansible.builtin.shell: |
+        set -o pipefail
+        mysql -uroot -NB infrastructure_db -e 'SELECT id,full_name,created_at FROM students ORDER BY id' | sha256sum | cut -d' ' -f1
+      args: {executable: /bin/bash}
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: digest
+      changed_when: false
+      no_log: true
+    - name: Etat du canal
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -e, 'SHOW REPLICA STATUS\G']
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: replica_state
+      changed_when: false
+      no_log: true
+    - ansible.builtin.debug:
+        var: replica_state.stdout_lines
+    - name: Export local (pas de secret)
+      ansible.builtin.copy:
+        content: "{{ (state.stdout | from_json | combine({'students_sha256': digest.stdout})) | to_nice_json }}\n"
+        dest: "{{ artifact_dir }}/mysql-state.json"
+        mode: '0600'
+      delegate_to: localhost
+      become: false
+    - ansible.builtin.debug:
+        msg: "{{ state.stdout }} SHA256={{ digest.stdout }} — {{ artifact_dir }}/mysql-state.json"

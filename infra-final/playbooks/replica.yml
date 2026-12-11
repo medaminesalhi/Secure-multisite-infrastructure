@@ -1,0 +1,89 @@
+- name: Réparer un canal GTID sans réinitialiser les données
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: stop-failover.yml
+    - ansible.builtin.import_tasks: db-init.yml
+    - ansible.builtin.assert:
+        that:
+          - confirm_replica | default('') == site_id
+          - db_info.stdout.split('\t')[4:6] == ['1','1']
+          - db_info.stdout.split('\t')[6] == '0'
+          - db_info.stdout.split('\t')[7] == '1'
+          - replication_password is match('^[A-Za-z0-9_.!@%+=:-]+$')
+          - replication_password != 'REMPLACER'
+        fail_msg: 'Cible non protégée, réseau coupé, ou log_replica_updates OFF. Voir README.'
+      no_log: true
+    - name: Sauvegarde avant changement
+      ansible.builtin.import_tasks: backup-tasks.yml
+    - name: Lire GTID et identité de la source via IPsec/TLS
+      ansible.builtin.command:
+        argv: [mysql, -h, "{{ peer_db_ip }}", -P, '3306', -ureplicator, '--ssl-mode=REQUIRED', '--connect-timeout=5', -NBe, "SELECT @@server_id,@@server_uuid,REPLACE(@@gtid_executed,CHAR(10),''),REPLACE(@@gtid_purged,CHAR(10),''),@@gtid_mode,@@log_bin"]
+      environment: {MYSQL_PWD: "{{ replication_password }}"}
+      register: source_info
+      changed_when: false
+      no_log: true
+    - name: Vérifier identité et format GTID (avant interpolation SQL)
+      ansible.builtin.assert:
+        that:
+          - source_info.stdout.split('\t')[0] | int == (2 if site_id == 'A' else 1)
+          - source_info.stdout.split('\t')[1] != db_info.stdout.split('\t')[1]
+          - source_info.stdout.split('\t')[2] is match('^[0-9a-fA-F:,-]*$')
+          - source_info.stdout.split('\t')[3] is match('^[0-9a-fA-F:,-]*$')
+          - source_info.stdout.split('\t')[4:] == ['ON','1']
+    - name: Identifier transactions divergentes et transactions purgées
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -NBe, "SELECT GTID_SUBTRACT(@@gtid_executed,'{{ source_info.stdout.split('\t')[2] }}'),GTID_SUBTRACT('{{ source_info.stdout.split('\t')[3] }}',@@gtid_executed), (SELECT COUNT(*) FROM performance_schema.replication_connection_configuration WHERE CHANNEL_NAME <> '')"]
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: divergence
+      changed_when: false
+      no_log: true
+    - ansible.builtin.assert:
+        that:
+          - divergence.stdout.split('\t') == ['', '', '0']
+        fail_msg: "GTID divergents, GTID purgés ou canaux nommés. Arrêt sans RESET : {{ divergence.stdout }}. Voir procédure de réconciliation."
+    - name: Détecter le canal par défaut
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -NBe, "SELECT COUNT(*) FROM performance_schema.replication_connection_configuration WHERE CHANNEL_NAME='' "]
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: channel
+      changed_when: false
+      no_log: true
+    - name: Arrêter le canal si existant
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -e, 'STOP REPLICA']
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      when: channel.stdout == '1'
+      no_log: true
+    - name: Filtrer la base métier et reconfigurer le canal
+      ansible.builtin.command:
+        argv:
+          - mysql
+          - -uroot
+          - -e
+          - "CHANGE REPLICATION FILTER REPLICATE_DO_DB=(infrastructure_db); CHANGE REPLICATION SOURCE TO SOURCE_HOST='{{ peer_db_ip }}', SOURCE_PORT=3306, SOURCE_USER='replicator', SOURCE_PASSWORD='{{ replication_password }}', SOURCE_AUTO_POSITION=1, SOURCE_SSL=1, SOURCE_CONNECT_RETRY=5; SET PERSIST_ONLY skip_replica_start=OFF; START REPLICA;"
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      no_log: true
+    - name: Attendre les transactions de la source observées au début
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -NBe, "SELECT WAIT_FOR_EXECUTED_GTID_SET('{{ source_info.stdout.split('\t')[2] }}',60)"]
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: caught
+      changed_when: false
+      no_log: true
+    - name: Vérifier les threads
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -e, 'SHOW REPLICA STATUS\G']
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: status
+      changed_when: false
+      no_log: true
+    - ansible.builtin.debug:
+        var: status.stdout_lines
+    - ansible.builtin.assert:
+        that:
+          - caught.stdout == '0'
+          - "'Replica_IO_Running: Yes' in status.stdout"
+          - "'Replica_SQL_Running: Yes' in status.stdout"
+        fail_msg: 'Réplication non validée. Lire Last_IO_Error / Last_SQL_Error. Aucun GTID supprimé.'

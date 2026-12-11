@@ -1,0 +1,26 @@
+- name: Vérifier les secrets et le serveur local
+  ansible.builtin.assert:
+    that:
+      - mysql_root_password is defined
+      - mysql_root_password != 'REMPLACER'
+      - mysql_root_password | length > 0
+    quiet: true
+  no_log: true
+- name: Lire identité et configuration MySQL (socket)
+  ansible.builtin.command:
+    argv: [mysql, -uroot, -NBe, "SELECT @@server_id,@@server_uuid,@@gtid_mode,@@log_bin,@@read_only,@@super_read_only,@@skip_networking,@@log_replica_updates"]
+  environment:
+    MYSQL_PWD: "{{ mysql_root_password }}"
+  register: db_info
+  changed_when: false
+  no_log: true
+- name: Refuser le mauvais serveur ou une configuration GTID incompatible
+  ansible.builtin.assert:
+    that:
+      - db_info.stdout.split('\t')[0] | int == expected_server_id | int
+      - db_info.stdout.split('\t')[2] == 'ON'
+      - db_info.stdout.split('\t')[3] == '1'
+    fail_msg: "Identité MySQL ou GTID incorrect. Aucun changement effectué."
+- name: Résumé MySQL
+  ansible.builtin.debug:
+    msg: "Site {{ site_id }} : ID/UUID/GTID/binlog/RO/SRO/skip-networking/log-replica-updates = {{ db_info.stdout }}"

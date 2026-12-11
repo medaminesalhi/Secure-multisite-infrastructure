@@ -1,0 +1,98 @@
+- name: Installer mysqld_exporter sur le LAN privé
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: db-init.yml
+    - ansible.builtin.assert:
+        that:
+          - exporter_binary is defined
+          - exporter_sha256 is match('^[0-9a-fA-F]{64}$')
+          - exporter_password is match('^[A-Za-z0-9_.!@%+=:-]{12,}$')
+          - db_info.stdout.split('\t')[4:6] == ['0','0'] or (db_info.stdout.split('\t')[4:6] == ['1','1'] and (allow_replica_exporter_setup | default(false) | bool))
+        fail_msg: 'Sur B, confirmer explicitement l’exception administrative temporaire (voir README).'
+      no_log: true
+    - name: Vérifier SHA256 du binaire sur le contrôleur
+      ansible.builtin.stat:
+        path: "{{ exporter_binary }}"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      become: false
+      register: binary
+    - ansible.builtin.assert:
+        that: binary.stat.checksum == exporter_sha256 | lower
+    - ansible.builtin.user:
+        name: infra-mysql-exporter
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+    - ansible.builtin.copy:
+        src: "{{ exporter_binary }}"
+        dest: /usr/local/bin/infra-mysqld-exporter
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Compte local sans GTID (sur Replica, exception administrative temporaire)
+      block:
+        - ansible.builtin.command:
+            argv: [mysql, -uroot, -e, 'SET GLOBAL super_read_only=OFF;']
+          environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+          when: db_info.stdout.split('\t')[4:6] == ['1','1']
+          no_log: true
+        - name: Compte local, non répliqué (TCP sur adresse LAN locale)
+          ansible.builtin.command:
+            argv: [mysql, -uroot, -e, "SET SESSION sql_log_bin=0; CREATE USER IF NOT EXISTS 'infra_exporter'@'{{ local_db_ip }}' IDENTIFIED BY '{{ exporter_password }}' WITH MAX_USER_CONNECTIONS 3; ALTER USER 'infra_exporter'@'{{ local_db_ip }}' IDENTIFIED BY '{{ exporter_password }}' WITH MAX_USER_CONNECTIONS 3; GRANT PROCESS, REPLICATION CLIENT, SELECT ON *.* TO 'infra_exporter'@'{{ local_db_ip }}';"]
+          environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+          no_log: true
+      always:
+        - ansible.builtin.command:
+            argv: [mysql, -uroot, -e, 'SET PERSIST read_only=ON; SET PERSIST super_read_only=ON;']
+          environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+          when: db_info.stdout.split('\t')[4:6] == ['1','1']
+          no_log: true
+    - ansible.builtin.file:
+        path: /etc/infra-mysql-exporter
+        state: directory
+        owner: root
+        group: infra-mysql-exporter
+        mode: '0750'
+    - ansible.builtin.copy:
+        dest: /etc/infra-mysql-exporter/my.cnf
+        owner: root
+        group: infra-mysql-exporter
+        mode: '0640'
+        content: |
+          [client]
+          user=infra_exporter
+          password={{ exporter_password }}
+      no_log: true
+    - ansible.builtin.copy:
+        dest: /etc/systemd/system/infra-mysql-exporter.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=MySQL metrics (private LAN)
+          After=mysql.service
+          [Service]
+          User=infra-mysql-exporter
+          ExecStart=/usr/local/bin/infra-mysqld-exporter --config.my-cnf=/etc/infra-mysql-exporter/my.cnf --mysqld.address={{ local_db_ip }}:3306 --web.listen-address={{ local_db_ip }}:9104
+          Restart=on-failure
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          [Install]
+          WantedBy=multi-user.target
+    - ansible.builtin.systemd:
+        daemon_reload: true
+        name: infra-mysql-exporter.service
+        enabled: true
+        state: restarted
+    - ansible.builtin.uri:
+        url: "http://{{ local_db_ip }}:9104/metrics"
+        return_content: true
+      register: metrics
+      retries: 6
+      delay: 3
+      until: metrics.status | default(0) == 200 and 'mysql_up 1' in metrics.content | default('')
+    - ansible.builtin.debug:
+        msg: 'Exporter OK. Ajouter la cible Prometheus via scrape-config.yml.'

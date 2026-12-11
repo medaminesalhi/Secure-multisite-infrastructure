@@ -1,0 +1,208 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: infra-lb
+  namespace: monitoring
+  labels:
+    infra-final: site-a
+    release: monitoring
+    infra-job: infra-lb
+spec:
+  ports:
+  - name: metrics
+    port: 9815
+    targetPort: 9815
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: infra-lb
+  namespace: monitoring
+  labels:
+    infra-final: site-a
+    release: monitoring
+    infra-job: infra-lb
+subsets:
+- addresses:
+  - ip: 10.0.2.5
+  - ip: 10.0.2.6
+  ports:
+  - name: metrics
+    port: 9815
+    protocol: TCP
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: infra-lb
+  namespace: monitoring
+  labels:
+    infra-final: site-a
+    release: monitoring
+    infra-job: infra-lb
+spec:
+  selector:
+    matchLabels:
+      infra-job: infra-lb
+  jobLabel: infra-job
+  endpoints:
+  - port: metrics
+    interval: 30s
+    scrapeTimeout: 25s
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: infra-mysql
+  namespace: monitoring
+  labels:
+    infra-final: site-a
+    release: monitoring
+    infra-job: infra-mysql
+spec:
+  ports:
+  - name: metrics
+    port: 9104
+    targetPort: 9104
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: infra-mysql
+  namespace: monitoring
+  labels:
+    infra-final: site-a
+    release: monitoring
+    infra-job: infra-mysql
+subsets:
+- addresses:
+  - ip: 10.0.2.8
+  ports:
+  - name: metrics
+    port: 9104
+    protocol: TCP
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: infra-mysql
+  namespace: monitoring
+  labels:
+    infra-final: site-a
+    release: monitoring
+    infra-job: infra-mysql
+spec:
+  selector:
+    matchLabels:
+      infra-job: infra-mysql
+  jobLabel: infra-job
+  endpoints:
+  - port: metrics
+    interval: 30s
+    scrapeTimeout: 25s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: infra-site-a
+  namespace: monitoring
+  labels:
+    infra-final: site-a
+    release: monitoring
+spec:
+  groups:
+  - name: infra-site-a
+    rules:
+    - alert: InfraExporterDown
+      expr: up{job=~"infra-lb|infra-mysql"} == 0
+      for: 2m
+      labels:
+        severity: warning
+      annotations:
+        summary: Exporter inaccessible
+    - alert: InfraServiceStopped
+      expr: infra_service_active == 0
+      for: 1m
+      labels:
+        severity: warning
+      annotations:
+        summary: HAProxy ou Keepalived arrêté
+    - alert: InfraVipMissing
+      expr: sum(infra_vip_owned) != 1
+      for: 1m
+      labels:
+        severity: warning
+      annotations:
+        summary: VIP absente ou dupliquée parmi les hôtes observés
+    - alert: InfraMySQLDown
+      expr: mysql_up{job="infra-mysql"} == 0
+      for: 1m
+      labels:
+        severity: warning
+      annotations:
+        summary: MySQL A indisponible
+    - alert: InfraAppDown
+      expr: infra_http_ready{target="site-a"} == 0
+      for: 2m
+      labels:
+        severity: warning
+      annotations:
+        summary: Application A indisponible depuis un répartiteur
+    - alert: InfraDNSPortDown
+      expr: infra_tcp_reachable{target="opnsense-dns"} == 0
+      for: 2m
+      labels:
+        severity: warning
+      annotations:
+        summary: Port TCP DNS OPNsense non joignable
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: infra-site-a-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: '1'
+    infra-final: site-a
+data:
+  infra-site-a.json: '{"uid": "infra-site-a", "title": "Infrastructure multisite -
+    Site A", "schemaVersion": 39, "version": 1, "refresh": "30s", "time": {"from":
+    "now-1h", "to": "now"}, "panels": [{"id": 1, "title": "MySQL A", "type": "stat",
+    "datasource": {"type": "prometheus", "uid": "prometheus"}, "targets": [{"expr":
+    "mysql_up{job=\"infra-mysql\"}", "refId": "A", "instant": true}], "gridPos": {"x":
+    0, "y": 0, "w": 12, "h": 8}}, {"id": 2, "title": "VIP : nombre de propriétaires
+    visibles", "type": "stat", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "targets": [{"expr": "sum(infra_vip_owned)", "refId": "A", "instant": true}],
+    "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}}, {"id": 3, "title": "HAProxy /
+    Keepalived", "type": "timeseries", "datasource": {"type": "prometheus", "uid":
+    "prometheus"}, "targets": [{"expr": "infra_service_active", "refId": "A", "instant":
+    false}], "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}}, {"id": 4, "title": "Disponibilité
+    HTTP", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "targets": [{"expr": "infra_http_ready", "refId": "A", "instant": false}], "gridPos":
+    {"x": 12, "y": 8, "w": 12, "h": 8}}, {"id": 5, "title": "OPNsense DNS TCP / MySQL
+    TCP", "type": "timeseries", "datasource": {"type": "prometheus", "uid": "prometheus"},
+    "targets": [{"expr": "infra_tcp_reachable", "refId": "A", "instant": false}],
+    "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8}}, {"id": 6, "title": "État des backends
+    HAProxy (si CSV accessible)", "type": "timeseries", "datasource": {"type": "prometheus",
+    "uid": "prometheus"}, "targets": [{"expr": "infra_haproxy_backend_up", "refId":
+    "A", "instant": false}], "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8}}, {"id":
+    7, "title": "CPU K3s (%)", "type": "timeseries", "datasource": {"type": "prometheus",
+    "uid": "prometheus"}, "targets": [{"expr": "100 * (1 - avg by(instance)(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])))",
+    "refId": "A", "instant": false}], "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8}},
+    {"id": 8, "title": "RAM K3s (%)", "type": "timeseries", "datasource": {"type":
+    "prometheus", "uid": "prometheus"}, "targets": [{"expr": "100 * (1 - node_memory_MemAvailable_bytes
+    / node_memory_MemTotal_bytes)", "refId": "A", "instant": false}], "gridPos": {"x":
+    12, "y": 24, "w": 12, "h": 8}}, {"id": 9, "title": "Pods étudiants Ready", "type":
+    "stat", "datasource": {"type": "prometheus", "uid": "prometheus"}, "targets":
+    [{"expr": "sum(kube_pod_status_ready{namespace=\"student-manager\",condition=\"true\"})",
+    "refId": "A", "instant": true}], "gridPos": {"x": 0, "y": 32, "w": 12, "h": 8}},
+    {"id": 10, "title": "Connexions MySQL", "type": "timeseries", "datasource": {"type":
+    "prometheus", "uid": "prometheus"}, "targets": [{"expr": "mysql_global_status_threads_connected",
+    "refId": "A", "instant": false}], "gridPos": {"x": 12, "y": 32, "w": 12, "h":
+    8}}, {"id": 11, "title": "Disponibilité des exporteurs", "type": "timeseries",
+    "datasource": {"type": "prometheus", "uid": "prometheus"}, "targets": [{"expr":
+    "up{job=~\"infra-lb|infra-mysql\"}", "refId": "A", "instant": false}], "gridPos":
+    {"x": 0, "y": 40, "w": 12, "h": 8}}, {"id": 12, "title": "CSV HAProxy disponible",
+    "type": "stat", "datasource": {"type": "prometheus", "uid": "prometheus"}, "targets":
+    [{"expr": "infra_haproxy_stats_available", "refId": "A", "instant": true}], "gridPos":
+    {"x": 12, "y": 40, "w": 12, "h": 8}}], "tags": ["infra-final"]}'

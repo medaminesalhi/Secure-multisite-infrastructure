@@ -1,0 +1,40 @@
+- name: Sauvegarde MySQL quotidienne et collecte
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: db-init.yml
+    - ansible.builtin.import_tasks: backup-tasks.yml
+    - ansible.builtin.copy:
+        dest: /etc/systemd/system/infra-final-backup.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Infrastructure - sauvegarde logique MySQL
+          After=mysql.service
+          [Service]
+          Type=oneshot
+          UMask=0077
+          ExecStart=/usr/local/sbin/infra-final-backup
+    - ansible.builtin.copy:
+        dest: /etc/systemd/system/infra-final-backup.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Infrastructure - sauvegarde quotidienne
+          [Timer]
+          OnCalendar=daily
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+    - ansible.builtin.systemd:
+        daemon_reload: true
+        name: infra-final-backup.timer
+        enabled: true
+        state: started
+    - name: Identifier anciens timers de sauvegarde (ne pas les écraser)
+      ansible.builtin.command: systemctl list-timers --all --no-pager
+      register: timers
+      changed_when: false
+    - ansible.builtin.debug:
+        var: timers.stdout_lines

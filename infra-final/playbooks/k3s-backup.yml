@@ -1,0 +1,16 @@
+- name: Sauvegarder le datastore K3s et collecter hors VM (archive sensible)
+  hosts: k3s_control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.copy:
+        src: ../files/k3s-backup.sh
+        dest: /usr/local/sbin/infra-final-k3s-backup
+        mode: '0700'
+    - ansible.builtin.command: /usr/local/sbin/infra-final-k3s-backup
+      register: backup
+    - ansible.builtin.fetch:
+        src: "{{ backup.stdout }}{{ item }}"
+        dest: "{{ artifact_dir }}/"
+        flat: true
+      loop: ['', '.sha256']

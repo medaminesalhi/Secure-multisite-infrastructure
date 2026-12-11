@@ -1,0 +1,12 @@
+- name: Désactiver les contrôleurs connus (si présents)
+  ansible.builtin.shell: |
+    set -eu
+    for u in mysql-failover.timer infra-final-failover.timer; do
+      if systemctl cat "$u" >/dev/null 2>&1; then systemctl disable --now "$u"; fi
+    done
+    for u in mysql-failover.service infra-final-failover.service; do
+      if systemctl cat "$u" >/dev/null 2>&1; then systemctl stop "$u"; fi
+    done
+  args:
+    executable: /bin/bash
+  changed_when: false

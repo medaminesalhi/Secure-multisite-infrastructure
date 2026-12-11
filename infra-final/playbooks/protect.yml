@@ -1,0 +1,12 @@
+- name: Bloquer les écritures et désactiver le failover
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: stop-failover.yml
+    - ansible.builtin.import_tasks: db-init.yml
+    - name: Persister lecture seule
+      ansible.builtin.command:
+        argv: [mysql, -uroot, -e, 'SET PERSIST read_only=ON; SET PERSIST super_read_only=ON;']
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      no_log: true

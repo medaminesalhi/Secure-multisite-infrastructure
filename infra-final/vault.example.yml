@@ -1,0 +1,6 @@
+# Copier dans vault.yml, puis chiffrer avec ansible-vault encrypt.
+mysql_root_password: "REMPLACER"
+replication_password: "REMPLACER"
+
+# Facultatif pour mysqld_exporter :
+# exporter_password: "SECRET_A_GENERER"

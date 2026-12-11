@@ -1,0 +1,8 @@
+Validation réalisée dans le conteneur :
+- parsing YAML de tous les fichiers .yml : OK
+- bash -n des scripts shell : OK
+- parsing AST des scripts Python : OK
+- inventaire Vagrant simulé A/B : OK
+- comparaison GTID identique et GTID manquant : OK
+Non effectué : ansible-playbook --syntax-check (Ansible absent du conteneur), exécution sur les VM, tests MySQL/Helm réels, intégration OPNsense.
+Le README décrit les contrôles et les limites. Ne pas considérer ce pack comme un déploiement déjà validé en production.

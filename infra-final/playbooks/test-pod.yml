@@ -1,0 +1,36 @@
+- name: Test volontaire de remplacement d'un Pod (site A)
+  hosts: k3s_control
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - site_id == 'A'
+          - confirm_pod_test | default(false) | bool
+    - ansible.builtin.command: k3s kubectl -n student-manager get pods -l app=student-manager -o json
+      register: pods
+      changed_when: false
+    - ansible.builtin.set_fact:
+        ready_names: []
+    - ansible.builtin.set_fact:
+        ready_names: "{{ ready_names + [item.metadata.name] }}"
+      loop: "{{ (pods.stdout | from_json)['items'] }}"
+      when: (item.status.conditions | default([]) | selectattr('type','equalto','Ready') | selectattr('status','equalto','True') | list | length) == 1 and item.metadata.deletionTimestamp is not defined
+      loop_control:
+        label: "{{ item.metadata.name }}"
+    - ansible.builtin.assert:
+        that: ready_names | length >= 2
+    - ansible.builtin.command:
+        argv: [k3s, kubectl, -n, student-manager, delete, pod, "{{ ready_names[0] }}", --wait=false]
+    - ansible.builtin.uri:
+        url: https://10.0.2.100/health/ready
+        validate_certs: false
+        use_proxy: false
+        timeout: 5
+        status_code: 200
+      register: recovery
+      until: recovery.status | default(0) == 200
+      retries: 5
+      delay: 2
+    - ansible.builtin.command: k3s kubectl -n student-manager rollout status deployment/student-manager --timeout=120s
+      changed_when: false

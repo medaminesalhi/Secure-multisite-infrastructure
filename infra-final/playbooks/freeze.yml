@@ -1,0 +1,21 @@
+- import_playbook: protect.yml
+- name: Geler également tout canal entrant de l'ancienne source
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: db-init.yml
+    - ansible.builtin.command:
+        argv: [mysql, -uroot, -NBe, "SELECT COUNT(*),COALESCE(SUM(CHANNEL_NAME=''),0) FROM performance_schema.replication_connection_configuration"]
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      register: channels
+      changed_when: false
+      no_log: true
+    - ansible.builtin.assert:
+        that: channels.stdout.split('\t') in [['0','0'],['1','1']]
+    - ansible.builtin.command:
+        argv: [mysql, -uroot, -e, 'STOP REPLICA; SET PERSIST_ONLY skip_replica_start=ON;']
+      environment: {MYSQL_PWD: "{{ mysql_root_password }}"}
+      when: channels.stdout.split('\t')[0] == '1'
+      no_log: true
+- import_playbook: state.yml

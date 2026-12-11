@@ -1,0 +1,16 @@
+- name: Ajouter les cibles MySQL au monitoring existant (Helm)
+  hosts: k3s_control
+  gather_facts: false
+  become: true
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - mysql_scrape_targets is defined
+          - mysql_scrape_targets | length > 0
+          - (mysql_scrape_targets | reject('match','^10\\.(0\\.2|15\\.15)\\.8:9104$') | list | length) == 0
+    - ansible.builtin.copy:
+        dest: /opt/infra-final/mysql-scrape.yml
+        mode: '0600'
+        content: "{{ {'prometheus':{'prometheusSpec':{'additionalScrapeConfigs':[{'job_name':'mysql-intersite','static_configs':[{'targets':mysql_scrape_targets}]}]}}} | to_nice_yaml }}"
+    - ansible.builtin.command:
+        argv: [helm, upgrade, monitoring, /opt/infra-final/monitoring.tgz, --kubeconfig, /etc/rancher/k3s/k3s.yaml, -n, monitoring, --reuse-values, -f, /opt/infra-final/mysql-scrape.yml, --wait, --timeout, 10m]

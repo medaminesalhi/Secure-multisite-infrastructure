@@ -1,0 +1,18 @@
+- name: Générer la clé SSH dédiée sur B et exporter uniquement la partie publique
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.assert:
+        that: site_id == 'B'
+    - ansible.builtin.file:
+        path: /etc/infra-final
+        state: directory
+        mode: '0700'
+    - ansible.builtin.command:
+        argv: [ssh-keygen, -t, ed25519, -N, '', -C, infra-final-fence, -f, /etc/infra-final/fence_key]
+        creates: /etc/infra-final/fence_key
+    - ansible.builtin.fetch:
+        src: /etc/infra-final/fence_key.pub
+        dest: "{{ artifact_dir }}/fence_key.pub"
+        flat: true

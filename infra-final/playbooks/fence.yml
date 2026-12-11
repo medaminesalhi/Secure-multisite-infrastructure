@@ -1,0 +1,54 @@
+- name: Installer un compte SSH strictement limité au fencing de MySQL A
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - site_id == 'A'
+          - fence_pub_file is defined
+    - ansible.builtin.set_fact:
+        fence_pub: "{{ lookup('ansible.builtin.file', fence_pub_file) | trim }}"
+    - ansible.builtin.assert:
+        that: fence_pub is match('^ssh-ed25519 [A-Za-z0-9+/=]+( [A-Za-z0-9_.@-]+)?$')
+    - name: Vérifier adresse LAN A
+      ansible.builtin.shell: "ip -o -4 addr show | grep -F ' 10.0.2.8/'"
+      changed_when: false
+    - ansible.builtin.user:
+        name: infra-final-fence
+        shell: /bin/bash
+        create_home: true
+        password_lock: true
+    - ansible.builtin.file:
+        path: /home/infra-final-fence/.ssh
+        owner: infra-final-fence
+        group: infra-final-fence
+        state: directory
+        mode: '0700'
+    - ansible.builtin.copy:
+        src: ../files/fence.sh
+        dest: /usr/local/sbin/infra-final-fence
+        owner: root
+        group: root
+        mode: '0755'
+    - ansible.builtin.copy:
+        dest: /etc/sudoers.d/infra-final-fence
+        mode: '0440'
+        content: 'infra-final-fence ALL=(root) NOPASSWD: /usr/local/sbin/infra-final-fence ""'
+        validate: 'visudo -cf %s'
+    - ansible.builtin.copy:
+        dest: /home/infra-final-fence/.ssh/authorized_keys
+        owner: infra-final-fence
+        group: infra-final-fence
+        mode: '0600'
+        content: 'from="10.15.15.8",restrict,command="sudo -n /usr/local/sbin/infra-final-fence" {{ fence_pub }}'
+    - name: Exporter clé hôte A directement via SSH Vagrant (pas de ssh-keyscan non vérifié)
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      register: hostkey
+    - ansible.builtin.copy:
+        dest: "{{ artifact_dir }}/fence_known_hosts"
+        content: "10.0.2.8 {{ (hostkey.content | b64decode).split()[0:2] | join(' ') }}\n"
+        mode: '0600'
+      delegate_to: localhost
+      become: false

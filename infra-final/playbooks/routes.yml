@@ -1,0 +1,46 @@
+- name: Restaurer les routes Ubuntu du site A (pas de changement OPNsense)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: true
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - confirm_routes | default(false) | bool
+          - hostvars[groups['db'][0]].site_id == 'A'
+    - ansible.builtin.copy:
+        dest: /usr/local/sbin/infra-final-routes
+        mode: '0755'
+        content: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          ip -o -4 addr show dev vboxnet0 | grep -F '192.168.56.200/24' >/dev/null
+          ip route replace 10.0.2.100/32 via 192.168.56.201 dev vboxnet0
+          ip route replace 10.15.15.100/32 via 192.168.56.201 dev vboxnet0
+    - ansible.builtin.copy:
+        dest: /etc/systemd/system/infra-final-routes.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Routes des VIP du laboratoire
+          After=network-online.target
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/infra-final-routes
+    - ansible.builtin.copy:
+        dest: /etc/systemd/system/infra-final-routes.timer
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Réappliquer les routes quand VirtualBox est disponible
+          [Timer]
+          OnBootSec=20s
+          OnUnitInactiveSec=30s
+          [Install]
+          WantedBy=timers.target
+    - ansible.builtin.systemd:
+        name: infra-final-routes.timer
+        daemon_reload: true
+        state: started
+        enabled: true
+    - ansible.builtin.command: /usr/local/sbin/infra-final-routes

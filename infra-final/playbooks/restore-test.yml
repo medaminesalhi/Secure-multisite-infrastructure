@@ -1,0 +1,22 @@
+- name: Restaurer un dump généré par ce pack dans un schéma temporaire
+  hosts: db
+  become: true
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: db-init.yml
+    - ansible.builtin.assert:
+        that:
+          - site_id == 'A'
+          - confirm_restore_test | default(false) | bool
+          - db_info.stdout.split('\t')[4:6] == ['0','0']
+        fail_msg: 'Test sur A uniquement, Primary actif, -e confirm_restore_test=true.'
+    - ansible.builtin.import_tasks: backup-tasks.yml
+    - ansible.builtin.copy:
+        src: ../files/restore-test.sh
+        dest: /usr/local/sbin/infra-final-restore-test
+        mode: '0700'
+    - ansible.builtin.command:
+        argv: [/usr/local/sbin/infra-final-restore-test, "{{ backup_path.stdout }}"]
+      register: restored
+    - ansible.builtin.debug:
+        var: restored.stdout_lines
